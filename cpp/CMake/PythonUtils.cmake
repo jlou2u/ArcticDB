@@ -123,8 +123,8 @@ if(ARCTICDB_FIND_PYTHON_DEV_MODE)
 
     if(NOT Python_EXECUTABLE AND NOT Python_ROOT_DIR AND NOT Python_LIBRARY)
         # FindPython searches the PATH environment last, but that's arguably the only correct place it should look
-        find_program(Python_EXECUTABLE NAMES python3 python NAMES_PER_DIR REQUIRED NO_CMAKE_SYSTEM_PATH)
-        set(PYTHON_EXECUTABLE ${Python_EXECUTABLE} CACHE FILEPATH "Python executable found by FindPython")
+        find_program(Python_EXECUTABLE NAMES python3 python NAMES_PER_DIR REQUIRED NO_CMAKE_SYSTEM_PATH NO_CACHE)
+        set(PYTHON_EXECUTABLE "${Python_EXECUTABLE}")
     else()
         set(Python_FIND_STRATEGY LOCATION)
     endif()
@@ -155,7 +155,7 @@ else()
     _python_utils_check_vars(Python Python3)
 
     if(NOT PYTHON_EXECUTABLE)
-        find_program(PYTHON_EXECUTABLE python HINTS ${Python_ROOT_DIR} PATH_SUFFIXES bin NO_CMAKE_SYSTEM_PATH)
+        find_program(PYTHON_EXECUTABLE python HINTS ${Python_ROOT_DIR} PATH_SUFFIXES bin NO_CMAKE_SYSTEM_PATH NO_CACHE)
     endif()
 
     set(PYBIND11_FINDPYTHON OFF)
