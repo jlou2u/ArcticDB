@@ -1,0 +1,100 @@
+name: Intel macOS wheel
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/macos-intel-wheel]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intel-wheel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wheel:
+    runs-on: macos-15-intel
+    timeout-minutes: 350
+    env:
+      ARCTIC_CMAKE_PRESET: macos-x64-release
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+      VCPKG_MAX_CONCURRENCY: "3"
+      VCPKG_ROOT: ${{ github.workspace }}/cpp/vcpkg
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - name: Set up native Intel toolchain
+        run: |
+          test "$(uname -m)" = x86_64
+          xcodebuild -version
+          clang++ --version
+          brew install bison mono openssl@3
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          # vcpkg can select Homebrew CMake 4 even when CMake 3 comes first on PATH.
+          if brew list --versions cmake >/dev/null; then brew unlink cmake; fi
+          python -m pip install --upgrade pip build setuptools wheel cmake==3.31.6
+          cmake --version
+          cmake -S cpp --list-presets | grep macos-x64-release
+      - name: Build CPython 3.11 wheel
+        run: python -m build --wheel --no-isolation
+      - name: Check wheel and install outside the checkout
+        shell: bash
+        run: |
+          wheels=(dist/arcticdb-*-cp311-cp311-macosx_12_0_x86_64.whl)
+          test "${#wheels[@]}" = 1 && test -f "${wheels[0]}" || exit 1
+          python -m venv "$RUNNER_TEMP/test-env"
+          py="$RUNNER_TEMP/test-env/bin/python"
+          "$py" -I -m pip install -U pip
+          "$py" -I -m pip install --only-binary=:all: "${wheels[0]}"
+          "$py" -I -m pip check
+          cd "$RUNNER_TEMP"
+          ext=$("$py" -I -c 'import arcticdb_ext; print(arcticdb_ext.__file__)')
+          test "$(lipo -archs "$ext")" = x86_64
+          otool -l "$ext" | awk '$1=="minos"{print $2}' | grep -Ex '12\.0(\.0)?'
+          otool -L "$ext" | tee linked.txt
+          awk 'NR>1 && $1 !~ /^\/(usr\/lib|System\/Library)\// {exit 1}' linked.txt
+          nm -m -u "$ext" > imports.txt
+          if grep 'dynamically looked up' imports.txt | grep -vE ' _+Py'; then
+            echo "::error::Unexpected unresolved native symbols"
+            exit 1
+          fi
+          "$py" -I - <<'PY'
+          import pandas as pd
+          from arcticdb import Arctic
+          ac = Arctic("lmdb://wheel-test")
+          ac.create_library("smoke")
+          lib = ac["smoke"]
+          lib.write("data", pd.DataFrame({"x": [1]}))
+          lib.snapshot("first")
+          lib.write("data", pd.DataFrame({"x": [2]}), prune_previous_versions=False)
+          PY
+          "$py" -I - <<'PY'
+          from arcticdb import Arctic
+          lib = Arctic("lmdb://wheel-test")["smoke"]
+          assert lib.read("data").data.x.tolist() == [2]
+          for version in (0, "first"):
+              assert lib.read("data", as_of=version).data.x.tolist() == [1]
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intel-monterey-cp311
+          path: dist/*-cp311-cp311-macosx_12_0_x86_64.whl
+          if-no-files-found: error
+      - name: Collect dependency build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intel-build-logs
+          path: |
+            cpp/out/**/vcpkg-manifest-install.log
+            cpp/vcpkg/buildtrees/**/*.log
+          retention-days: 5
